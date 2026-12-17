@@ -303,6 +303,7 @@ fun ProfileEditScreen(
                     loading = true
                     db.collection("UsersTest")
                         .whereEqualTo("User Name", name.trim())
+                        .limit(2)
                         .get()
                         .addOnSuccessListener { docs ->
                             if (docs.documents.any { it.id != currentUser.uid }) {

@@ -25,4 +25,7 @@ Thumbs.db
 
 # Firebase CLI
 .firebase/
-firebase-debug.log
+*-debug.log
+
+# Node
+node_modules/

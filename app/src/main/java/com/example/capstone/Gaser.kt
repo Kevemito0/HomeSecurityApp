@@ -65,6 +65,8 @@ import androidx.navigation.compose.rememberNavController
 import com.example.capstone.ui.theme.CapstoneTheme
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.WriteBatch
+import com.google.android.gms.tasks.Tasks
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
 import java.util.Date
@@ -362,6 +364,7 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
                 firestore.collection("invites")
                     .whereEqualTo("code", code)
                     .whereEqualTo("isUsed", false)
+                    .limit(1)
                     .get()
                     .addOnSuccessListener { result ->
                         if (result.isEmpty) {
@@ -437,38 +440,59 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
                 confirmButton = {
                     TextButton(onClick = {
                         showConfirmDialog = false
-                        val memberRef = firestore.collection("Families")
-                            .document(oldFamilyId!!)
-                            .collection("members")
-                            .document(userId)
-
-                        memberRef.delete().addOnSuccessListener {
-                            // Eski ailede kimse kalmadıysa aileyi tamamen sil (opsiyonel)
-                            firestore.collection("Families").document(oldFamilyId!!)
-                                .collection("members")
-                                .get()
-                                .addOnSuccessListener { snapshot ->
-                                    if (snapshot.isEmpty) {
-                                        firestore.collection("Families").document(oldFamilyId!!).delete()
-                                    }
+                        isLoading = true
+                        firestore.collection("UsersTest").document(userId)
+                            .get()
+                            .addOnSuccessListener { doc ->
+                                val name = doc.getString("User Name").orEmpty()
+                                val email = doc.getString("E-Mail").orEmpty()
+                                joinFamily(
+                                    userId, pendingFamilyId!!, pendingInviteId!!, name, email, context,
+                                    oldFamilyId = oldFamilyId
+                                ) {
+                                    isLoading = false
                                 }
-
-                            firestore.collection("UsersTest").document(userId)
-                                .get()
-                                .addOnSuccessListener { doc ->
-                                    val name = doc.getString("User Name").orEmpty()
-                                    val email = doc.getString("E-Mail").orEmpty()
-                                    joinFamily(userId, pendingFamilyId!!, pendingInviteId!!, name, email, context) {
-                                        isLoading = false
-                                    }
-                                }
-                        }
+                            }
+                            .addOnFailureListener {
+                                Toast.makeText(context, "Something went wrong", Toast.LENGTH_SHORT).show()
+                                isLoading = false
+                            }
                     }) { Text("Yes, continue") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showConfirmDialog = false }) { Text("Cancel") }
                 }
             )
+        }
+    }
+}
+
+/**
+ * Calls [onReady] with a function that adds the writes taking [userId] out of [familyId]
+ * to a batch. When the user is the owner and the last member, the family is deleted too.
+ * Must run while the user is still a member, because only members can read the member list.
+ */
+private fun prepareLeaveWrites(
+    userId: String,
+    familyId: String,
+    onReady: (addWrites: (WriteBatch) -> Unit) -> Unit
+) {
+    val firestore = Firebase.firestore
+    val familyRef = firestore.collection("Families").document(familyId)
+    val familyTask = familyRef.get()
+    val membersTask = familyRef.collection("members").get()
+
+    Tasks.whenAllComplete(familyTask, membersTask).addOnCompleteListener {
+        val isOwner = familyTask.isSuccessful && familyTask.result.getString("ownerId") == userId
+        val isLastMember = membersTask.isSuccessful &&
+                membersTask.result.documents.all { it.id == userId }
+
+        onReady { batch ->
+            batch.delete(familyRef.collection("members").document(userId))
+            if (isOwner && isLastMember) {
+                batch.delete(familyRef)
+                batch.delete(firestore.collection("Rooms").document(familyId))
+            }
         }
     }
 }
@@ -480,35 +504,53 @@ private fun joinFamily(
     name: String,
     email: String,
     context: Context,
+    oldFamilyId: String? = null,
     onComplete: () -> Unit
 ) {
     val firestore = Firebase.firestore
-    val currentTime = Date()
 
     val memberInfo = mapOf(
         "userId" to userId,
         "name" to name,
         "email" to email,
-        "joinedAt" to currentTime,
-        "role" to "Member"
+        "joinedAt" to Date(),
+        "role" to "Member",
+        // The security rules check that this invitation is used in the same batch
+        "inviteId" to inviteDocId
     )
 
-    firestore.collection("UsersTest").document(userId)
-        .update("familyId", familyId, "inFamily", true)
-        .addOnSuccessListener {
-            firestore.collection("Families").document(familyId)
-                .collection("members").document(userId)
-                .set(memberInfo)
+    // All writes succeed or fail together, and the security rules can check them as a whole
+    val batch = firestore.batch()
+    batch.update(
+        firestore.collection("UsersTest").document(userId),
+        "familyId", familyId, "inFamily", true
+    )
+    batch.set(
+        firestore.collection("Families").document(familyId)
+            .collection("members").document(userId),
+        memberInfo
+    )
+    batch.update(firestore.collection("invites").document(inviteDocId), "isUsed", true)
 
-            firestore.collection("invites").document(inviteDocId)
-                .update("isUsed", true)
+    fun commit() {
+        batch.commit()
+            .addOnSuccessListener {
+                Toast.makeText(context, "Joined successfully!", Toast.LENGTH_SHORT).show()
+            }
+            .addOnFailureListener {
+                Toast.makeText(context, "Join failed: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+            .addOnCompleteListener { onComplete() }
+    }
 
-            Toast.makeText(context, "Joined successfully!", Toast.LENGTH_SHORT).show()
+    if (oldFamilyId != null && oldFamilyId != familyId) {
+        prepareLeaveWrites(userId, oldFamilyId) { addLeaveWrites ->
+            addLeaveWrites(batch)
+            commit()
         }
-        .addOnFailureListener {
-            Toast.makeText(context, "Join failed: ${it.message}", Toast.LENGTH_SHORT).show()
-        }
-        .addOnCompleteListener { onComplete() }
+    } else {
+        commit()
+    }
 }
 
 
@@ -621,17 +663,22 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                             Text("  ${member.name} (${member.role})", fontWeight = FontWeight.Bold)
                             if (isOwner && !member.role.equals("admin", ignoreCase = true) && member.id != currentUser?.uid) {
                                 IconButton(onClick = {
-                                    firestore.collection("Families")
-                                        .document(familyId)
-                                        .collection("members")
-                                        .document(member.id)
-                                        .delete()
+                                    val batch = firestore.batch()
+                                    batch.delete(
+                                        firestore.collection("Families").document(familyId)
+                                            .collection("members").document(member.id)
+                                    )
+                                    batch.update(
+                                        firestore.collection("UsersTest").document(member.id),
+                                        "inFamily", false, "familyId", randomFamilyId
+                                    )
+                                    batch.commit()
                                         .addOnSuccessListener {
                                             memberList.remove(member)
-                                            firestore.collection("UsersTest")
-                                                .document(member.id)
-                                                .update("inFamily", false, "familyId", randomFamilyId)
                                             Toast.makeText(context, "${member.name} Deleted", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .addOnFailureListener {
+                                            Toast.makeText(context, "Could not remove ${member.name}", Toast.LENGTH_SHORT).show()
                                         }
                                 }) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete")
@@ -723,7 +770,29 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                                 val name = doc.getString("User Name").orEmpty()
                                 val email = doc.getString("E-Mail").orEmpty()
 
-                                firestore.collection("Rooms").document(newFamilyId).set(roomsMap)
+                                val batch = firestore.batch()
+                                val familyRef = firestore.collection("Families").document(newFamilyId)
+                                val roomsRef = firestore.collection("Rooms").document(newFamilyId)
+
+                                batch.set(
+                                    familyRef,
+                                    mapOf(
+                                        "createdAt" to currentTime,
+                                        "familyName" to nameToCreate,
+                                        "ownerId" to uid
+                                    )
+                                )
+                                batch.set(
+                                    familyRef.collection("members").document(uid),
+                                    mapOf(
+                                        "email" to email,
+                                        "joinedAt" to currentTime,
+                                        "name" to name,
+                                        "role" to "Admin",
+                                        "userId" to uid
+                                    )
+                                )
+                                batch.set(roomsRef, roomsMap)
 
                                 val roomDevicesMap = mapOf(
                                     "Kitchen" to listOf("Gas Sensor"),
@@ -731,40 +800,26 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                                     "Entrance" to listOf("Motion Sensor")
                                 )
                                 roomDevicesMap.forEach { (roomName, devices) ->
-                                    val roomRef = firestore.collection("Rooms")
-                                        .document(newFamilyId).collection(roomName)
                                     devices.forEach { device ->
-                                        roomRef.add(mapOf("Device" to device))
+                                        batch.set(
+                                            roomsRef.collection(roomName).document(),
+                                            mapOf("Device" to device)
+                                        )
                                     }
                                 }
 
-                                firestore.collection("Families").document(newFamilyId).set(
-                                    mapOf(
-                                        "createdAt" to currentTime,
-                                        "familyName" to nameToCreate,
-                                        "ownerId" to uid
-                                    )
-                                )
-
-                                firestore.collection("Families").document(newFamilyId)
-                                    .collection("members").document(uid).set(
-                                        mapOf(
-                                            "email" to email,
-                                            "joinedAt" to currentTime,
-                                            "name" to name,
-                                            "role" to "Admin",
-                                            "userId" to uid
-                                        )
-                                    )
-
-                                firestore.collection("UsersTest").document(uid).update(
+                                batch.update(
+                                    firestore.collection("UsersTest").document(uid),
                                     mapOf(
                                         "familyId" to newFamilyId,
                                         "inFamily" to true
                                     )
-                                ).addOnSuccessListener {
-                                    newFamilyName = ""
+                                )
+
+                                batch.commit().addOnSuccessListener {
                                     Toast.makeText(context, "Family created successfully!", Toast.LENGTH_SHORT).show()
+                                }.addOnFailureListener {
+                                    Toast.makeText(context, "Could not create family: ${it.message}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                     }
@@ -940,31 +995,22 @@ fun leaveFamily(
                 return@addOnSuccessListener
             }
 
-            firestore.collection("UsersTest").document(userId)
-                .update(mapOf("familyId" to newRandomFamilyId, "inFamily" to false))
-                .addOnSuccessListener {
-                    firestore.collection("Families").document(familyId)
-                        .collection("members").document(userId)
-                        .delete()
-                        .addOnSuccessListener {
-                            firestore.collection("Families").document(familyId)
-                                .collection("members").get()
-                                .addOnSuccessListener { snapshot ->
-                                    if (snapshot.isEmpty) {
-                                        firestore.collection("Families").document(familyId).delete()
-                                    }
-                                }
-                            Toast.makeText(context, "You left the family", Toast.LENGTH_SHORT).show()
-                        }
-                        .addOnFailureListener {
-                            Toast.makeText(context, "Couldn't remove from family: ${it.message}", Toast.LENGTH_SHORT).show()
-                        }
-                        .addOnCompleteListener { onComplete() }
-                }
-                .addOnFailureListener {
-                    Toast.makeText(context, "Couldn't update user: ${it.message}", Toast.LENGTH_SHORT).show()
-                    onComplete()
-                }
+            prepareLeaveWrites(userId, familyId) { addLeaveWrites ->
+                val batch = firestore.batch()
+                batch.update(
+                    firestore.collection("UsersTest").document(userId),
+                    mapOf("familyId" to newRandomFamilyId, "inFamily" to false)
+                )
+                addLeaveWrites(batch)
+                batch.commit()
+                    .addOnSuccessListener {
+                        Toast.makeText(context, "You left the family", Toast.LENGTH_SHORT).show()
+                    }
+                    .addOnFailureListener {
+                        Toast.makeText(context, "Couldn't leave the family: ${it.message}", Toast.LENGTH_SHORT).show()
+                    }
+                    .addOnCompleteListener { onComplete() }
+            }
         }
         .addOnFailureListener {
             Toast.makeText(context, "Couldn't load user data: ${it.message}", Toast.LENGTH_SHORT).show()

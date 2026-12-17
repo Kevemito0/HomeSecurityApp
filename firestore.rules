@@ -1,20 +1,207 @@
 rules_version = '2';
 
+// Security rules for the Home Security app.
+//
+// Principles:
+// - Users can only read and change their own profile.
+// - Only members of a family can see that family, its members and its rooms.
+// - Only the family owner can rename it, set up its rooms or remove members.
+// - Joining a family needs an unused invitation code for that family.
+// - Sensor alerts are written by Cloud Functions (which bypass these rules).
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // This rule allows anyone with your Firestore database reference to view, edit,
-    // and delete all data in your Firestore database. It is useful for getting
-    // started, but it is configured to expire after 30 days because it
-    // leaves your app open to attackers. At that time, all client
-    // requests to your Firestore database will be denied.
-    //
-    // Make sure to write security rules for your app before that time, or else
-    // all client requests to your Firestore database will be denied until you Update
-    // your rules
-    match /{document=**} {
-    allow read, write: if true;
-     // allow read, write: if request.time < timestamp.date(2025, 4, 13);
+    // ---------- Helpers ----------
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/UsersTest/$(uid);
+    }
+
+    function familyPath(familyId) {
+      return /databases/$(database)/documents/Families/$(familyId);
+    }
+
+    // Family the signed-in user belongs to after the current write
+    function myFamilyIdAfter() {
+      return getAfter(userPath(request.auth.uid)).data.familyId;
+    }
+
+    function memberPath(familyId, uid) {
+      return /databases/$(database)/documents/Families/$(familyId)/members/$(uid);
+    }
+
+    // Membership is proven by the member document, which can only be created
+    // by the family owner's own batch or with an invitation code
+    function isMemberOf(familyId) {
+      return signedIn() && exists(memberPath(familyId, request.auth.uid));
+    }
+
+    // Owner who is still in the family
+    function isOwnerOf(familyId) {
+      return isMemberOf(familyId)
+        && exists(familyPath(familyId))
+        && get(familyPath(familyId)).data.ownerId == request.auth.uid;
+    }
+
+    // Owner check that also sees a family created in the same batch
+    function isOwnerAfter(familyId) {
+      return signedIn()
+        && existsAfter(familyPath(familyId))
+        && getAfter(familyPath(familyId)).data.ownerId == request.auth.uid;
+    }
+
+    function onlyChanges(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    // ---------- Users ----------
+
+    match /UsersTest/{uid} {
+      // Own profile only
+      allow get: if signedIn() && request.auth.uid == uid;
+
+      // Login and registration look up one user by username before signing in,
+      // so a lookup of at most 2 results is allowed, but not listing every user
+      allow list: if request.query.limit <= 2;
+
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.userId == uid
+        && request.resource.data.inFamily == false
+        && !('Password' in request.resource.data);
+
+      // A user can edit their own profile. Joining a family needs an unused
+      // invitation for that family, used in the same batch.
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.get('userId', null) == resource.data.get('userId', null)
+        && !('Password' in request.resource.data.diff(resource.data).addedKeys())
+        && (
+          // Profile edit: family fields unchanged
+          (request.resource.data.get('familyId', null) == resource.data.get('familyId', null)
+            && request.resource.data.get('inFamily', null) == resource.data.get('inFamily', null))
+          // Leaving: point to a family id that does not exist
+          || (request.resource.data.inFamily == false
+            && !existsAfter(familyPath(request.resource.data.familyId)))
+          // Creating a family or joining one with an invitation code
+          || (request.resource.data.inFamily == true
+            && (isOwnerAfter(request.resource.data.familyId)
+              || joinsWithInvite(request.resource.data.familyId)))
+        );
+
+      // The family owner can remove a member from their family
+      allow update: if signedIn()
+        && request.auth.uid != uid
+        && resource.data.inFamily == true
+        && isOwnerOf(resource.data.familyId)
+        && onlyChanges(['inFamily', 'familyId'])
+        && request.resource.data.inFamily == false;
+    }
+
+    // The batch that joins a family marks one of its unused invites as used.
+    // The client sends that invite's id in the member document it creates.
+    function joinsWithInvite(familyId) {
+      return existsAfter(memberPath(familyId, request.auth.uid))
+        && getAfter(memberPath(familyId, request.auth.uid)).data.get('inviteId', null) is string
+        && inviteUsedNowFor(getAfter(memberPath(familyId, request.auth.uid)).data.inviteId, familyId);
+    }
+
+    function inviteUsedNowFor(inviteId, familyId) {
+      return get(/databases/$(database)/documents/invites/$(inviteId)).data.familyId == familyId
+        && get(/databases/$(database)/documents/invites/$(inviteId)).data.isUsed == false
+        && getAfter(/databases/$(database)/documents/invites/$(inviteId)).data.isUsed == true;
+    }
+
+    // ---------- Families ----------
+
+    match /Families/{familyId} {
+      allow read: if isMemberOf(familyId);
+
+      // Created together with the owner's member document in one batch
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.familyName is string
+        && request.resource.data.familyName.size() > 0;
+
+      // Only the owner can rename the family
+      allow update: if isOwnerOf(familyId)
+        && onlyChanges(['familyName'])
+        && request.resource.data.familyName.size() > 0;
+
+      allow delete: if isOwnerOf(familyId);
+
+      match /members/{memberId} {
+        allow read: if isMemberOf(familyId);
+
+        // A user adds themselves: as Admin when creating their own family,
+        // as Member when joining with an unused invitation code for this family.
+        // Their profile must point to this family afterwards.
+        allow create: if signedIn()
+          && request.auth.uid == memberId
+          && request.resource.data.userId == memberId
+          && myFamilyIdAfter() == familyId
+          && (
+            (request.resource.data.role == 'Admin' && isOwnerAfter(familyId))
+            || (request.resource.data.role == 'Member'
+              && request.resource.data.get('inviteId', null) is string
+              && inviteUsedNowFor(request.resource.data.inviteId, familyId))
+          );
+
+        // Members keep their own name and email up to date
+        allow update: if signedIn()
+          && request.auth.uid == memberId
+          && onlyChanges(['name', 'email']);
+
+        // Leave the family, or be removed by the owner
+        allow delete: if signedIn()
+          && (request.auth.uid == memberId || isOwnerOf(familyId));
+      }
+    }
+
+    // ---------- Rooms and devices ----------
+
+    match /Rooms/{familyId} {
+      allow read: if isMemberOf(familyId);
+      allow create: if isOwnerAfter(familyId);
+      allow delete: if isOwnerOf(familyId);
+
+      match /{room}/{deviceId} {
+        allow read: if isMemberOf(familyId);
+        allow create: if isOwnerAfter(familyId);
+      }
+    }
+
+    // ---------- Invitation codes ----------
+
+    match /invites/{inviteId} {
+      // Joining looks up a single code; listing all codes is not allowed
+      allow list: if signedIn() && request.query.limit <= 1;
+      allow get: if signedIn();
+
+      // Members create codes for their own family
+      allow create: if signedIn()
+        && request.resource.data.inviterId == request.auth.uid
+        && request.resource.data.isUsed == false
+        && isMemberOf(request.resource.data.familyId);
+
+      // A code can be used once, by the user who joins with it in the same batch
+      allow update: if signedIn()
+        && resource.data.isUsed == false
+        && onlyChanges(['isUsed'])
+        && request.resource.data.isUsed == true
+        && myFamilyIdAfter() == resource.data.familyId
+        && existsAfter(memberPath(resource.data.familyId, request.auth.uid));
+    }
+
+    // ---------- Sensor alerts ----------
+
+    // Written by Cloud Functions; signed-in users can read and clear them
+    match /sensorAlerts/{alertId} {
+      allow read, delete: if signedIn();
     }
   }
 }

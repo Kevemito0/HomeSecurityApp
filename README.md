@@ -88,12 +88,12 @@ The app is already connected to the project's Firebase backend through `app/goog
 1. Create a project in the [Firebase console](https://console.firebase.google.com/) and add an Android app with the package name `com.example.capstone`.
 2. Download `google-services.json` and replace `app/google-services.json` with it.
 3. Enable **Authentication › Email/Password**, **Cloud Firestore**, and **Realtime Database**.
-4. Deploy the Cloud Functions with the [Firebase CLI](https://firebase.google.com/docs/cli). Cloud Functions requires the Blaze plan.
+4. Deploy the Cloud Functions and the Firestore security rules with the [Firebase CLI](https://firebase.google.com/docs/cli). Cloud Functions requires the Blaze plan.
    ```bash
    cd functions && npm install && cd ..
-   firebase deploy --only functions
+   firebase deploy --only functions,firestore:rules
    ```
-5. Set security rules for Firestore and the Realtime Database that let signed-in users read and write the paths above.
+5. Set Realtime Database rules that let your hardware write `/sensors` and read `/komut`, and let signed-in users write `/komut`.
 
 ## Project structure
 
@@ -112,6 +112,28 @@ app/src/main/java/com/example/capstone/
 └── ui/theme/                 # Colors, typography, theme
 functions/index.js            # Cloud Functions: sensor alerts and notifications
 firestore.rules, database.rules.json, storage.rules  # Firebase security rules
+rules-tests/                  # Tests for firestore.rules on the Firestore emulator
+```
+
+### Security rules
+
+`firestore.rules` makes sure that:
+
+- users can read and edit only their own profile,
+- only members of a family can see the family, its members and its rooms,
+- only the family owner can rename the family or remove members,
+- joining a family needs an unused invitation code for that family, and each code works only once,
+- the list of users or invitation codes can't be downloaded in bulk,
+- sensor alerts can only be written by Cloud Functions.
+
+The family actions (create, join, leave, remove a member) each run as a single batched write, so the rules can check them as a whole and the data is never left half-updated.
+
+To run the rules tests on the Firestore emulator (needs Node.js and Java):
+
+```bash
+cd rules-tests
+npm install
+npm test
 ```
 
 ### Firestore data model
