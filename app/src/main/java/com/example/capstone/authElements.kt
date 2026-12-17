@@ -30,7 +30,6 @@ import androidx.navigation.compose.rememberNavController
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
-import java.security.MessageDigest
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.tooling.preview.PreviewParameter
 
@@ -574,6 +573,13 @@ fun registerUser(
     val db   = Firebase.firestore
     val auth = FirebaseAuth.getInstance()
     val randomFamilyId = db.collection("Families").document().id
+    val username = username.trim()
+    val email = email.trim()
+
+    if (username.isEmpty() || email.isEmpty()) {
+        onFailure("Please enter a username and an email.")
+        return
+    }
 
     db.collection("UsersTest")
         .whereEqualTo("User Name", username)
@@ -589,7 +595,6 @@ fun registerUser(
                     val user = hashMapOf(
                         "User Name" to username,
                         "E-Mail"    to email,
-                        "Password"  to hashPassword(password),
                         "userId"    to userId,
                         "familyId"  to randomFamilyId,
                         "inFamily" to false
@@ -612,6 +617,12 @@ fun loginUser(
 ) {
     val db   = Firebase.firestore
     val auth = FirebaseAuth.getInstance()
+    val username = username.trim()
+
+    if (username.isEmpty() || password.isEmpty()) {
+        onFailure("Please enter your username and password.")
+        return
+    }
 
     db.collection("UsersTest")
         .whereEqualTo("User Name", username)
@@ -621,18 +632,17 @@ fun loginUser(
                 onFailure("User not found.")
                 return@addOnSuccessListener
             }
-            val email = docs.documents[0].getString("E-Mail") ?: return@addOnSuccessListener
+            val email = docs.documents[0].getString("E-Mail")
+            if (email.isNullOrBlank()) {
+                onFailure("No email is linked to this account.")
+                return@addOnSuccessListener
+            }
             auth.signInWithEmailAndPassword(email, password)
                 .addOnSuccessListener { onSuccess() }
                 .addOnFailureListener { e -> onFailure("Login failed: ${e.message}") }
         }
         .addOnFailureListener { e -> onFailure("Firestore lookup error: ${e.message}") }
 }
-
-private fun hashPassword(password: String): String =
-    MessageDigest.getInstance("SHA-256")
-        .digest(password.toByteArray())
-        .joinToString("") { "%02x".format(it) }
 
 fun checkPasswordSecurity(password: String): Pair<Boolean, String> {
     if (password.length < 8) return false to "Password must be at least 8 characters."

@@ -67,7 +67,6 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
 
-    var notificationsEnabled by remember { mutableStateOf(true) }
     var ListItemColors = ListItemColors(
         containerColor = Color(0x00000000),
         leadingIconColor = MaterialTheme.colorScheme.onBackground,
@@ -129,7 +128,10 @@ fun SettingsScreen(
                     }, headlineContent = {
                         Text("Notifications")
                     }, trailingContent = {
-                        MySwitch()
+                        MySwitch(
+                            initialChecked = NotificationPrefs.isEnabled(context),
+                            onCheckedChange = { NotificationPrefs.setEnabled(context, it) }
+                        )
                     }, colors = ListItemColors
                     )
 
@@ -306,6 +308,9 @@ fun SettingsScreen(
 //        }
 
 
+        // Push the logout button to the bottom on every screen size
+        Spacer(modifier = Modifier.weight(1f))
+
         // Logout button
         Button(
             onClick = {
@@ -317,7 +322,7 @@ fun SettingsScreen(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 350.dp, bottom = 16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.error,
                 contentColor = MaterialTheme.colorScheme.onError
@@ -331,10 +336,16 @@ fun SettingsScreen(
 }
 
 @Composable
-fun MySwitch() {
-    var isChecked by remember { mutableStateOf(true) }
+fun MySwitch(
+    initialChecked: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit = {}
+) {
+    var isChecked by remember { mutableStateOf(initialChecked) }
 
-    Switch(checked = isChecked, onCheckedChange = { isChecked = it }, thumbContent = {
+    Switch(checked = isChecked, onCheckedChange = {
+        isChecked = it
+        onCheckedChange(it)
+    }, thumbContent = {
         if (isChecked) {
             Icon(
                 imageVector = Icons.Default.Check,

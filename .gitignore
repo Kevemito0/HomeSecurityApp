@@ -1,17 +1,28 @@
-*.iml
-.gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
+# Gradle / build output
+.gradle/
+build/
 /captures
 .externalNativeBuild
 .cxx
+.kotlin/
+
+# Machine-specific files (Android Studio creates these on each computer)
 local.properties
-/.kotlin/sessions/kotlin-compiler-6267416287725362572.salive
-/.kotlin/sessions/kotlin-compiler-16216293184923347653.salive
+*.iml
+*.apk
+*.aab
+
+# Android Studio: share code style only, keep per-machine settings out of git
+/.idea/*
+!/.idea/codeStyles/
+!/.idea/inspectionProfiles/
+!/.idea/vcs.xml
+!/.idea/.name
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Firebase CLI
+.firebase/
+firebase-debug.log

@@ -61,6 +61,7 @@ fun ProfileEditScreen(
     var confirmPassword by rememberSaveable { mutableStateOf("") }
     var passwordError by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var originalName by remember { mutableStateOf("") }
 
     // visibility toggles
     var showCurrentPassword by rememberSaveable { mutableStateOf(false) }
@@ -73,6 +74,7 @@ fun ProfileEditScreen(
             .get()
             .addOnSuccessListener { doc ->
                 name = doc.getString("User Name").orEmpty()
+                originalName = name
             }
             .addOnFailureListener { e ->
                 Log.e("ProfileEdit", "Error loading name", e)
@@ -85,9 +87,18 @@ fun ProfileEditScreen(
     }
 
     fun updateFirestoreProfile(uid: String) {
-        db.collection("UsersTest").document(uid)
-            .update("User Name", name, "E-Mail", email)
+        val userRef = db.collection("UsersTest").document(uid)
+        userRef.update("User Name", name.trim(), "E-Mail", email.trim())
             .addOnSuccessListener {
+                // Keep the name/email shown in the family member list up to date
+                userRef.get().addOnSuccessListener { doc ->
+                    val familyId = doc.getString("familyId")
+                    if (doc.getBoolean("inFamily") == true && familyId != null) {
+                        db.collection("Families").document(familyId)
+                            .collection("members").document(uid)
+                            .update("name", name.trim(), "email", email.trim())
+                    }
+                }
                 Toast.makeText(ctx, "Profile updated!", Toast.LENGTH_SHORT).show()
                 navController.popBackStack()
             }
@@ -98,6 +109,85 @@ fun ProfileEditScreen(
             .addOnCompleteListener {
                 loading = false
             }
+    }
+
+    // Saves the profile once the username has been validated
+    fun performSave() {
+        val oldEmail = currentUser.email.orEmpty()
+
+        // If only changing name
+        if (email == oldEmail && newPassword.isBlank()) {
+            loading = true
+            updateFirestoreProfile(currentUser.uid)
+            return
+        }
+
+        // Require current password if email or password change
+        if ((email != oldEmail || newPassword.isNotBlank()) && currentPassword.isBlank()) {
+            Toast.makeText(ctx, "Please enter your current password", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // Block insecure password
+        if (passwordError != null) {
+            Toast.makeText(ctx, passwordError, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // Block mismatch
+        if (newPassword.isNotBlank() && newPassword != confirmPassword) {
+            Toast.makeText(ctx, "New passwords don’t match", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        loading = true
+
+        reAuthUser(
+            currentEmail = oldEmail,
+            currentPassword = currentPassword,
+            onSuccess = {
+                // --- EMAIL UPDATE ---
+                if (email != oldEmail) {
+                    Log.d("ProfileEdit", "→ Calling updateEmail($email)…")
+                    currentUser.updateEmail(email)
+                        .addOnSuccessListener {
+                            Log.d("ProfileEdit", "✓ updateEmail succeeded; new email = ${currentUser.email}")
+                            Toast.makeText(ctx, "Email changed to ${currentUser.email}", Toast.LENGTH_SHORT).show()
+                            currentUser.sendEmailVerification()
+                            updateFirestoreProfile(currentUser.uid)
+                        }
+                        .addOnFailureListener { e ->
+                            Log.e("ProfileEdit", "✗ updateEmail failed", e)
+                            Toast.makeText(ctx, "Email update failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                            loading = false
+                        }
+                }
+
+                // --- PASSWORD UPDATE ---
+                if (newPassword.isNotBlank()) {
+                    Log.d("ProfileEdit", "→ Calling updatePassword…")
+                    currentUser.updatePassword(newPassword)
+                        .addOnSuccessListener {
+                            Log.d("ProfileEdit", "✓ updatePassword succeeded")
+                        }
+                        .addOnFailureListener { e ->
+                            Log.e("ProfileEdit", "✗ updatePassword failed", e)
+                            Toast.makeText(ctx, "Password update failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                        }
+                        .addOnCompleteListener {
+                            // If email was left unchanged, sync Firestore now
+                            if (email == oldEmail) {
+                                updateFirestoreProfile(currentUser.uid)
+                            }
+                        }
+                }
+            },
+            onFailure = { e ->
+                Log.e("ProfileEdit", "✗ Re-authentication failed", e)
+                Toast.makeText(ctx, "Re-authentication failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                loading = false
+            }
+        )
     }
 
     Column(
@@ -198,84 +288,39 @@ fun ProfileEditScreen(
         )
         Spacer(Modifier.height(24.dp))
 
-        // Save button: reAuth, update Email immediately, then Password, then Firestore
+        // Save button: check username, then reAuth, update Email, Password and Firestore
         Button(
             onClick = {
-                val oldEmail = currentUser.email.orEmpty()
+                email = email.trim()
 
-                // If only changing name
-                if (email == oldEmail && newPassword.isBlank()) {
+                if (name.isBlank()) {
+                    Toast.makeText(ctx, "Username can not be empty", Toast.LENGTH_SHORT).show()
+                    return@Button
+                }
+
+                // Usernames are used to log in, so they must stay unique
+                if (name.trim() != originalName) {
                     loading = true
-                    updateFirestoreProfile(currentUser.uid)
-                    return@Button
-                }
-
-                // Require current password if email or password change
-                if ((email != oldEmail || newPassword.isNotBlank()) && currentPassword.isBlank()) {
-                    Toast.makeText(ctx, "Please enter your current password", Toast.LENGTH_SHORT).show()
-                    return@Button
-                }
-
-                // Block insecure password
-                if (passwordError != null) {
-                    Toast.makeText(ctx, passwordError, Toast.LENGTH_SHORT).show()
-                    return@Button
-                }
-
-                // Block mismatch
-                if (newPassword.isNotBlank() && newPassword != confirmPassword) {
-                    Toast.makeText(ctx, "New passwords don’t match", Toast.LENGTH_SHORT).show()
-                    return@Button
-                }
-
-                loading = true
-
-                reAuthUser(
-                    currentEmail = oldEmail,
-                    currentPassword = currentPassword,
-                    onSuccess = {
-                        // --- EMAIL UPDATE ---
-                        if (email != oldEmail) {
-                            Log.d("ProfileEdit", "→ Calling updateEmail($email)…")
-                            currentUser.updateEmail(email)
-                                .addOnSuccessListener {
-                                    Log.d("ProfileEdit", "✓ updateEmail succeeded; new email = ${currentUser.email}")
-                                    Toast.makeText(ctx, "Email changed to ${currentUser.email}", Toast.LENGTH_SHORT).show()
-                                    currentUser.sendEmailVerification()
-                                    updateFirestoreProfile(currentUser.uid)
-                                }
-                                .addOnFailureListener { e ->
-                                    Log.e("ProfileEdit", "✗ updateEmail failed", e)
-                                    Toast.makeText(ctx, "Email update failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                                    loading = false
-                                }
+                    db.collection("UsersTest")
+                        .whereEqualTo("User Name", name.trim())
+                        .get()
+                        .addOnSuccessListener { docs ->
+                            if (docs.documents.any { it.id != currentUser.uid }) {
+                                Toast.makeText(ctx, "This username is already taken.", Toast.LENGTH_SHORT).show()
+                                loading = false
+                            } else {
+                                originalName = name.trim()
+                                loading = false
+                                performSave()
+                            }
                         }
-
-                        // --- PASSWORD UPDATE ---
-                        if (newPassword.isNotBlank()) {
-                            Log.d("ProfileEdit", "→ Calling updatePassword…")
-                            currentUser.updatePassword(newPassword)
-                                .addOnSuccessListener {
-                                    Log.d("ProfileEdit", "✓ updatePassword succeeded")
-                                }
-                                .addOnFailureListener { e ->
-                                    Log.e("ProfileEdit", "✗ updatePassword failed", e)
-                                    Toast.makeText(ctx, "Password update failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                                }
-                                .addOnCompleteListener {
-                                    // If email was left unchanged, sync Firestore now
-                                    if (email == oldEmail) {
-                                        updateFirestoreProfile(currentUser.uid)
-                                    }
-                                }
+                        .addOnFailureListener {
+                            Toast.makeText(ctx, "Could not check username", Toast.LENGTH_SHORT).show()
+                            loading = false
                         }
-                    },
-                    onFailure = { e ->
-                        Log.e("ProfileEdit", "✗ Re-authentication failed", e)
-                        Toast.makeText(ctx, "Re-authentication failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                        loading = false
-                    }
-                )
+                } else {
+                    performSave()
+                }
             },
             enabled = !loading,
             modifier = Modifier.fillMaxWidth(),
