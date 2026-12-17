@@ -583,6 +583,7 @@ fun registerUser(
 
     db.collection("UsersTest")
         .whereEqualTo("User Name", username)
+        .limit(1)
         .get()
         .addOnSuccessListener { docs ->
             if (!docs.isEmpty) {
@@ -626,6 +627,7 @@ fun loginUser(
 
     db.collection("UsersTest")
         .whereEqualTo("User Name", username)
+        .limit(1)
         .get()
         .addOnSuccessListener { docs ->
             if (docs.isEmpty) {
