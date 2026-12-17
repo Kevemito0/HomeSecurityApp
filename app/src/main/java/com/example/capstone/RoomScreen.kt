@@ -63,6 +63,7 @@ fun RoomScreen(navController: NavController, paddingValues: PaddingValues) {
 
     var familyId by remember { mutableStateOf<String?>(null) }
     var inFamily by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
     var rooms by remember { mutableStateOf<List<RoomItem>>(emptyList()) }
     val komutRef = FirebaseDatabase.getInstance().getReference("komut")
 
@@ -76,6 +77,7 @@ fun RoomScreen(navController: NavController, paddingValues: PaddingValues) {
                 .addOnSuccessListener { document ->
                     familyId = document.getString("familyId")
                     inFamily = document.getBoolean("inFamily") == true
+                    loaded = true
                     Log.d("RoomScreen", "FamilyID: $familyId")
 
                     familyId?.let { fid ->
@@ -306,6 +308,15 @@ fun RoomScreen(navController: NavController, paddingValues: PaddingValues) {
                 }
             }
         }*/
+            }
+        } else if (loaded) {
+            // Without a family there are no rooms or devices to control yet
+            item {
+                Text(
+                    text = "You are not in a family yet. Create one or join with an invitation code from the Family tab.",
+                    fontSize = 18.sp,
+                    modifier = Modifier.padding(24.dp)
+                )
             }
         }
     }

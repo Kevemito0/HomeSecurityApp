@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -139,14 +140,15 @@ fun InviteGenerationScreen(navController: NavHostController) {
     var isGenerating by remember { mutableStateOf(false) }
     var inFamily by remember { mutableStateOf(false) }
 
-    // Firestore'dan inFamily çek
-    LaunchedEffect(currentUser) {
-        currentUser?.uid?.let { uid ->
+    // Watch inFamily; the listener is removed when the screen is left
+    DisposableEffect(currentUser?.uid) {
+        val registration = currentUser?.uid?.let { uid ->
             firestore.collection("UsersTest").document(uid)
                 .addSnapshotListener { snapshot, _ ->
                     inFamily = snapshot?.getBoolean("inFamily") == true
                 }
         }
+        onDispose { registration?.remove() }
     }
     Column(
         modifier = Modifier
@@ -174,9 +176,7 @@ fun InviteGenerationScreen(navController: NavHostController) {
                                     isGenerating = false
                                     return@addOnSuccessListener
                                 }
-                            val familyRef = firestore.collection("Families").document(familyId)
-                            familyRef.get().addOnSuccessListener { famDoc ->
-
+                            run {
                                 val code = (100000..999999).random().toString()
                                 inviteCode = code
                                 firestore.collection("invites")
@@ -322,6 +322,7 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
     var isLoading by remember { mutableStateOf(false) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var pendingFamilyId by remember { mutableStateOf<String?>(null) }
+    var pendingInviteId by remember { mutableStateOf<String?>(null) }
     var oldFamilyId by remember { mutableStateOf<String?>(null) }
     var oldFamilyName by remember { mutableStateOf<String?>(null) }
     var inFamily by remember { mutableStateOf(false) }
@@ -352,9 +353,14 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
 
         Button(
             onClick = {
+                val code = inputCode.trim()
+                if (code.isEmpty()) {
+                    Toast.makeText(context, "Please enter a code", Toast.LENGTH_SHORT).show()
+                    return@Button
+                }
                 isLoading = true
                 firestore.collection("invites")
-                    .whereEqualTo("code", inputCode)
+                    .whereEqualTo("code", code)
                     .whereEqualTo("isUsed", false)
                     .get()
                     .addOnSuccessListener { result ->
@@ -365,7 +371,12 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
                         }
 
                         val inviteDoc = result.documents[0]
-                        val newFamilyId = inviteDoc.getString("familyId") ?: return@addOnSuccessListener
+                        val newFamilyId = inviteDoc.getString("familyId")
+                        if (newFamilyId == null) {
+                            Toast.makeText(context, "Code is invalid", Toast.LENGTH_SHORT).show()
+                            isLoading = false
+                            return@addOnSuccessListener
+                        }
                         val inviteId = inviteDoc.id
 
                         firestore.collection("UsersTest").document(userId)
@@ -374,11 +385,18 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
                                 val userEmail = userDoc.getString("E-Mail") ?: ""
                                 val userName = userDoc.getString("User Name") ?: ""
                                 val currentFamily = userDoc.getString("familyId")
+                                // Use the fresh value, not the one loaded when the screen opened
+                                inFamily = userDoc.getBoolean("inFamily") == true
 
-                                if (currentFamily != null && currentFamily != newFamilyId && inFamily) {
+                                if (inFamily && currentFamily == newFamilyId) {
+                                    // Already a member: re-joining would overwrite the role (e.g. Admin -> Member)
+                                    Toast.makeText(context, "You are already in this family", Toast.LENGTH_SHORT).show()
+                                    isLoading = false
+                                } else if (currentFamily != null && inFamily) {
                                     // Kullanıcı zaten başka bir ailede, onay al
                                     oldFamilyId = currentFamily
                                     pendingFamilyId = newFamilyId
+                                    pendingInviteId = inviteId
                                     oldFamilyName = currentFamily // (Opsiyonel: familyName almak istersen çekebilirsin)
                                     showConfirmDialog = true
                                     isLoading = false
@@ -388,6 +406,10 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
                                         isLoading = false
                                     }
                                 }
+                            }
+                            .addOnFailureListener {
+                                Toast.makeText(context, "Something went wrong", Toast.LENGTH_SHORT).show()
+                                isLoading = false
                             }
                     }
                     .addOnFailureListener {
@@ -407,7 +429,7 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
         }
 
 // 🔽 AlertDialog mantıklı hale getirildi:
-        if (showConfirmDialog && pendingFamilyId != null && inFamily) {
+        if (showConfirmDialog && pendingFamilyId != null && pendingInviteId != null && inFamily) {
             AlertDialog(
                 onDismissRequest = { showConfirmDialog = false },
                 title = { Text("Family Change") },
@@ -436,7 +458,7 @@ fun JoinWithInviteCodeScreen(navController: NavHostController) {
                                 .addOnSuccessListener { doc ->
                                     val name = doc.getString("User Name").orEmpty()
                                     val email = doc.getString("E-Mail").orEmpty()
-                                    joinFamily(userId, pendingFamilyId!!, inputCode, name, email, context) {
+                                    joinFamily(userId, pendingFamilyId!!, pendingInviteId!!, name, email, context) {
                                         isLoading = false
                                     }
                                 }
@@ -496,61 +518,77 @@ fun FamilyMemberListScreen(navController: NavHostController) {
     val firestore = Firebase.firestore
     val auth = FirebaseAuth.getInstance()
     val currentUser = auth.currentUser
-    var randomFamilyId = firestore.collection("Families").document().id
+    val randomFamilyId = firestore.collection("Families").document().id
 
     var familyId by remember { mutableStateOf("") }
     var familyName by remember { mutableStateOf("") }
+    var newFamilyName by remember { mutableStateOf("") }
     var isOwner by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var inFamily by remember { mutableStateOf(false) }
 
     val memberList = remember { mutableStateListOf<FamilyMember>() }
 
-    LaunchedEffect(currentUser) {
-        currentUser?.uid?.let { userId ->
+    // Watch the user's document to know which family they belong to
+    DisposableEffect(currentUser?.uid) {
+        val registration = currentUser?.uid?.let { userId ->
             firestore.collection("UsersTest").document(userId)
                 .addSnapshotListener { userDoc, _ ->
                     userDoc?.let {
                         inFamily = it.getBoolean("inFamily") == true
-                        it.getString("familyId")?.let { fid ->
-                            familyId = fid
-                            firestore.collection("Families").document(fid)
-                                .addSnapshotListener { famDoc, _ ->
-                                    famDoc?.let { doc ->
-                                        familyName = doc.getString("familyName").orEmpty()
-                                        isOwner = doc.getString("ownerId") == userId
-                                    }
-                                }
-                            firestore.collection("Families").document(fid)
-                                .collection("members")
-                                .addSnapshotListener { snap, _ ->
-                                    memberList.clear()
-                                    snap?.documents?.forEach { d ->
-                                        memberList.add(
-                                            FamilyMember(
-                                                id = d.getString("userId").orEmpty(),
-                                                name = d.getString("name").orEmpty(),
-                                                email = d.getString("email").orEmpty(),
-                                                joinDate = d.getTimestamp("joinedAt")?.toDate().toString(),
-                                                role = d.getString("role").orEmpty()
-                                            )
-                                        )
-                                    }
-                                }
-                        }
+                        familyId = it.getString("familyId").orEmpty()
                     }
                 }
+        }
+        onDispose { registration?.remove() }
+    }
+
+    // Watch the current family; when familyId changes the old listeners are removed,
+    // so members of a previous family never show up in the list
+    DisposableEffect(familyId) {
+        memberList.clear()
+        familyName = ""
+        isOwner = false
+        if (familyId.isEmpty()) return@DisposableEffect onDispose { }
+
+        val familyRef = firestore.collection("Families").document(familyId)
+        val familyRegistration = familyRef.addSnapshotListener { famDoc, _ ->
+            famDoc?.let { doc ->
+                familyName = doc.getString("familyName").orEmpty()
+                isOwner = doc.getString("ownerId") == currentUser?.uid
+            }
+        }
+        val membersRegistration = familyRef.collection("members")
+            .addSnapshotListener { snap, _ ->
+                memberList.clear()
+                snap?.documents?.forEach { d ->
+                    memberList.add(
+                        FamilyMember(
+                            id = d.getString("userId").orEmpty(),
+                            name = d.getString("name").orEmpty(),
+                            email = d.getString("email").orEmpty(),
+                            joinDate = d.getTimestamp("joinedAt")?.toDate()?.toString().orEmpty(),
+                            role = d.getString("role").orEmpty()
+                        )
+                    )
+                }
+            }
+        onDispose {
+            familyRegistration.remove()
+            membersRegistration.remove()
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Spacer(Modifier.height(16.dp))
 
-        FamilyNameCard(
-            familyName = familyName,
-            isOwner = isOwner,
-            onEditClick = { showEditDialog = true }
-        )
+        if (inFamily) {
+            FamilyNameCard(
+                familyName = familyName,
+                isOwner = isOwner,
+                onEditClick = { showEditDialog = true }
+            )
+        }
 
         if (showEditDialog && isOwner) {
             EditFamilyNameDialog(
@@ -581,7 +619,7 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("  ${member.name} (${member.role})", fontWeight = FontWeight.Bold)
-                            if (isOwner && member.role != "admin" && member.id != currentUser?.uid) {
+                            if (isOwner && !member.role.equals("admin", ignoreCase = true) && member.id != currentUser?.uid) {
                                 IconButton(onClick = {
                                     firestore.collection("Families")
                                         .document(familyId)
@@ -592,11 +630,8 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                                             memberList.remove(member)
                                             firestore.collection("UsersTest")
                                                 .document(member.id)
-                                                .update("inFamily", false)
+                                                .update("inFamily", false, "familyId", randomFamilyId)
                                             Toast.makeText(context, "${member.name} Deleted", Toast.LENGTH_SHORT).show()
-
-                                            firestore.collection("UsersTest").document(member.id)
-                                                .update("familyId", randomFamilyId)
                                         }
                                 }) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete")
@@ -658,9 +693,10 @@ fun FamilyMemberListScreen(navController: NavHostController) {
         }
         else{
             OutlinedTextField(
-                value = familyName,
-                onValueChange = { familyName = it },
+                value = newFamilyName,
+                onValueChange = { newFamilyName = it },
                 label = { Text("Enter Your Family Name") },
+                singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 16.dp)
@@ -668,6 +704,11 @@ fun FamilyMemberListScreen(navController: NavHostController) {
 
             Button(
                 onClick = {
+                    val nameToCreate = newFamilyName.trim()
+                    if (nameToCreate.isEmpty()) {
+                        Toast.makeText(context, "Please enter a family name", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
                     val currentTime = Date()
                     val newFamilyId = firestore.collection("Families").document().id
                     val roomsMap = mapOf(
@@ -700,7 +741,7 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                                 firestore.collection("Families").document(newFamilyId).set(
                                     mapOf(
                                         "createdAt" to currentTime,
-                                        "familyName" to familyName,
+                                        "familyName" to nameToCreate,
                                         "ownerId" to uid
                                     )
                                 )
@@ -722,6 +763,7 @@ fun FamilyMemberListScreen(navController: NavHostController) {
                                         "inFamily" to true
                                     )
                                 ).addOnSuccessListener {
+                                    newFamilyName = ""
                                     Toast.makeText(context, "Family created successfully!", Toast.LENGTH_SHORT).show()
                                 }
                             }

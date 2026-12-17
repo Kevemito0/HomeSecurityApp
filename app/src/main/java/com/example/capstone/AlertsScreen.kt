@@ -52,29 +52,18 @@ fun AlertsScreen(paddingValues: PaddingValues, navController: NavController) {
             .get()
             .addOnSuccessListener { snapshot ->
                 val alertList = snapshot.documents.mapNotNull { doc ->
-                    val doorLock = doc.getBoolean("doorLock")
-                    // val gas = doc.getBoolean("gas")
-                    val motion = doc.getBoolean("motion")
+                    // Show what *caused* the alert (the "triggered" map written by the
+                    // Cloud Function), not the current state of every sensor
+                    val triggered = doc.get("triggered") as? Map<*, *>
+                    val timestamp = doc.getDate("timestamp") ?: return@mapNotNull null
 
-                    val triggeredMap = doc.get("triggered") as? Map<*, *>
-                    val temperature = triggeredMap?.get("temperature") as? Boolean ?: false
-                    Log.d("AlertsScreen", "Temperature: $temperature")
-
-                   // val temperature = doc.getLong("temperature")?.toInt()
-                    val timestamp = doc.getDate("timestamp")
-
-
-                    val gasValue = doc.get("gas")
-                    val gas = when (gasValue) {
-                        is Boolean -> gasValue
-                        is Long -> gasValue != 0L
-                        is Int -> gasValue != 0
-                        else -> false
-                    }
-
-                    if (gas != null && motion != null && doorLock != null && temperature != null && timestamp != null) {
-                        SensorAlert(doorLock, gas, motion, temperature, timestamp)
-                    } else null
+                    SensorAlert(
+                        doorLock = triggered?.get("doorLock") as? Boolean ?: false,
+                        gas = triggered?.get("gas") as? Boolean ?: false,
+                        motion = triggered?.get("motion") as? Boolean ?: false,
+                        temperature = triggered?.get("temperature") as? Boolean ?: false,
+                        timestamp = timestamp
+                    )
                 }
                 alerts = alertList
             }
